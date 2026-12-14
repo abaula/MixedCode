@@ -45,7 +45,7 @@ RUN mkdir -p "/home/${USER}/.ssh"; \
 # Даем права всем пользователям на чтение и запуск .NET
 RUN wget https://dot.net/v1/dotnet-install.sh -O dotnet-install.sh \
     && chmod +x dotnet-install.sh \
-    && ./dotnet-install.sh --version 10.0.402 --install-dir /usr/share/dotnet \
+    && ./dotnet-install.sh --version 10.0.405 --install-dir /usr/share/dotnet \
     && rm dotnet-install.sh \
     && chmod -R o+rx /usr/share/dotnet
 
