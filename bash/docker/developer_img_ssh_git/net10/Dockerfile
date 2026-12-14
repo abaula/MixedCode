@@ -3,7 +3,7 @@
 # podman build --build-arg SSH_PUBLIC_KEY="$(cat ~/.ssh/id_rsa.pub)" --build-arg SSH_PRIVATE_KEY="$(cat ~/.ssh/id_rsa)" --build-arg USER=dev --build-arg PASS=dev -t dev-host-net10:1.0.0 .
 #
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0.202-noble
+FROM mcr.microsoft.com/dotnet/sdk:10.0.405-noble
 
 ARG USER=dev
 ARG PASS=dev
