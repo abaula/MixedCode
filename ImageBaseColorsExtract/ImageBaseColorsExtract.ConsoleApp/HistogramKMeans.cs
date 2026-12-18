@@ -108,18 +108,18 @@ namespace ImageBaseColorsExtract.ConsoleApp
         )
         {
             var numClusters = means.Length;
-            Span<uint> clusterItemsCount = stackalloc uint[numClusters];
+            Span<uint> clusterWeights = stackalloc uint[numClusters];
 
             for (var i = 0; i < imgPoints.Length; i++)
             {
                 var cluster = imgPoints[i].Cluster;
-                clusterItemsCount[cluster] += imgPoints[i].Weight;
+                clusterWeights[cluster] += imgPoints[i].Weight;
             }
 
             // Если хотя бы один из кластеров не содержит данных, возвращаем false.
             for (var k = 0; k < numClusters; k++)
             {
-                if (clusterItemsCount[k] == 0)
+                if (clusterWeights[k] == 0)
                     return false;
             }
 
@@ -148,11 +148,11 @@ namespace ImageBaseColorsExtract.ConsoleApp
             // calculate mean value
             for (var k = 0; k < means.Length; k++)
             {
-                var clusterCount = clusterItemsCount[k];
-                means[k].R /= clusterCount;
-                means[k].G /= clusterCount;
-                means[k].B /= clusterCount;
-                means[k].A /= clusterCount;
+                var clusterWeight = clusterWeights[k];
+                means[k].R /= clusterWeight;
+                means[k].G /= clusterWeight;
+                means[k].B /= clusterWeight;
+                means[k].A /= clusterWeight;
             }
 
             return true;
