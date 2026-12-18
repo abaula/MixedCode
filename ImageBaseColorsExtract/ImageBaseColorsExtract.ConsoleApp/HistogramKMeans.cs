@@ -30,54 +30,90 @@ namespace ImageBaseColorsExtract.ConsoleApp
             _histogram = histogram;
         }
 
-        public (MagickColor, double)[] Cluster(int numberOfClusters, int maxTryCount)
+        public (MagickColor, double)[] Cluster
+        (
+            int numberOfClusters,
+            int maxTryCount
+        )
         {
-            int count = _histogram.Count;
+            if (numberOfClusters <= 0)
+                throw new ArgumentOutOfRangeException(nameof(numberOfClusters));
+
+            if (_histogram.Count == 0)
+                return Array.Empty<(MagickColor, double)>();
+
             // Картинки могут быть большими поэтому выделяем память в куче.
-            Span<ImgPoint> imgPoints = new ImgPoint[count].AsSpan();
-            // Инициализируем данные всех точек картинки.
-            InitializeImgPoints(imgPoints);
-            // Инициализируем данные кластеров для каждой точки картинки.
-            InitClustering(imgPoints, numberOfClusters);
+            var count = _histogram.Count;
+            var rentedImgPoints = ArrayPool<ImgPoint>.Shared.Rent(count);
+            var rentedImgPointClusters = ArrayPool<int>.Shared.Rent(count);
+            // ArrayPool<T>.Shared.Rent(...) возвращает не точное кол-во, а больше
+            // (обычно степень двойки: 16, 32, 64, 1024 и т.д.).
+            // Урезаем до нужного кол-ва.
+            var imgPoints = rentedImgPoints.AsSpan(0, count);
+            var imgPointClusters = rentedImgPointClusters.AsSpan(0, count);
+            // Либо гарантируем, что полученный массив будет полностью инициализирован
+            // правильными значениями, либо очищаем перед использованием.
+            // imgPoints.Clear();
+            // imgPointClusters.Clear();
 
-            // Создаём данные means для каждого кластера.
-            Span<DataPoint<double>> means = stackalloc DataPoint<double>[numberOfClusters];
-
-            var changed = true;
-            var success = true;
-            var counter = 0;
-
-            while (changed && success && counter < maxTryCount)
+            try
             {
-                ++counter;
-                success = UpdateMeans(imgPoints, means);
-                changed = UpdateClustering(imgPoints, means);
+                // Инициализируем данные всех точек картинки.
+                InitializeImgPoints(imgPoints);
+                // Инициализируем данные кластеров для каждой точки картинки.
+                InitClustering(imgPoints, numberOfClusters);
+
+                // Создаём данные means для каждого кластера.
+                Span<DataPoint<double>> means = stackalloc DataPoint<double>[numberOfClusters];
+
+                var changed = true;
+                var success = true;
+                var counter = 0;
+
+                while (changed && success && counter < maxTryCount)
+                {
+                    ++counter;
+                    success = UpdateMeans(imgPoints, means);
+                    changed = UpdateClustering(imgPoints, means, imgPointClusters);
+                }
+
+                Span<double> clusterShare = stackalloc double[numberOfClusters];
+                UpdateClusterShare(clusterShare, imgPoints);
+
+                var centers = new (MagickColor, double)[numberOfClusters];
+                for (var i = 0; i < numberOfClusters; i++)
+                {
+                    var r = Convert.ToByte(means[i].R);
+                    var g = Convert.ToByte(means[i].G);
+                    var b = Convert.ToByte(means[i].B);
+                    var a = Convert.ToByte(means[i].A);
+                    centers[i] =(
+                        new MagickColor(r, g, b, a),
+                        clusterShare[i]
+                    );
+                }
+                return centers;
             }
-
-            var centers = new List<(MagickColor, double)>();
-
-            for (var i = 0; i < numberOfClusters; i++)
+            finally
             {
-                var clusterItemCount = CountClusterItems(imgPoints, i);
-                var r = Convert.ToByte(means[i].R);
-                var g = Convert.ToByte(means[i].G);
-                var b = Convert.ToByte(means[i].B);
-                var a = Convert.ToByte(means[i].A);
-                centers.Add((new MagickColor(r, g, b, a), (double)clusterItemCount / imgPoints.Length));
+                ArrayPool<ImgPoint>.Shared.Return(rentedImgPoints);
+                ArrayPool<int>.Shared.Return(rentedImgPointClusters);
             }
-
-            return centers.ToArray();
         }
 
-        private static bool UpdateMeans(Span<ImgPoint> data, Span<DataPoint<double>> means)
+        private static bool UpdateMeans
+        (
+            ReadOnlySpan<ImgPoint> imgPoints,
+            Span<DataPoint<double>> means
+        )
         {
             var numClusters = means.Length;
             Span<uint> clusterItemsCount = stackalloc uint[numClusters];
 
-            for (var i = 0; i < data.Length; i++)
+            for (var i = 0; i < imgPoints.Length; i++)
             {
-                var cluster = data[i].Cluster;
-                clusterItemsCount[cluster] += data[i].Weight;
+                var cluster = imgPoints[i].Cluster;
+                clusterItemsCount[cluster] += imgPoints[i].Weight;
             }
 
             // Если хотя бы один из кластеров не содержит данных, возвращаем false.
@@ -97,9 +133,9 @@ namespace ImageBaseColorsExtract.ConsoleApp
             }
 
             // accumulate sum
-            for (var i = 0; i < data.Length; i++)
+            for (var i = 0; i < imgPoints.Length; i++)
             {
-                var point = data[i];
+                var point = imgPoints[i];
                 var cluster = point.Cluster;
                 var weight = point.Weight;
                 var color = point.Color;
@@ -122,32 +158,27 @@ namespace ImageBaseColorsExtract.ConsoleApp
             return true;
         }
 
-        private static bool UpdateClustering(Span<ImgPoint> data, Span<DataPoint<double>> means)
+        private static bool UpdateClustering
+        (
+            Span<ImgPoint> imgPoints,
+            ReadOnlySpan<DataPoint<double>> means,
+            Span<int> imgPointClusters
+        )
         {
             var numClusters = means.Length;
             var changed = false;
-            // Снижаем нагрузку на GC, выделяем память в куче
-            // так как размер картинки может быть большим и stackalloc использовать небезопасно.
-            var newClustering = ArrayPool<int>.Shared.Rent(data.Length).AsSpan();
+            Span<int> newClusterCounts = stackalloc int[numClusters];
 
-            // Копируем текущие значения кластера для каждой точки картинки.
-            for (var i = 0; i < data.Length; i++)
-                newClustering[i] = data[i].Cluster;
-
-            Span<double> distances = stackalloc double[numClusters];
-
-            for (var i = 0; i < data.Length; i++)
+            for (var i = 0; i < imgPoints.Length; i++)
             {
-                for (var k = 0; k < numClusters; k++)
-                    distances[k] = Distance(data[i].Color, means[k]);
+                var imgPoint = imgPoints[i];
+                var newClusterId = GetNearestClusterIndex(imgPoint.Color, means);
+                // Запоминаем новые кластера для каждой точки картинки.
+                imgPointClusters[i] = newClusterId;
+                newClusterCounts[newClusterId]++;
 
-                var newClusterId = MinIndex(distances);
-
-                if (newClusterId != newClustering[i])
-                {
+                if (newClusterId != imgPoint.Cluster)
                     changed = true;
-                    newClustering[i] = newClusterId;
-                }
             }
 
             // Если не было изменений, возвращаем false.
@@ -155,101 +186,109 @@ namespace ImageBaseColorsExtract.ConsoleApp
                 return false;
 
             // Если хотя бы один из кластеров не содержит данных, возвращаем false.
-            for (var k = 0; k < numClusters; k++)
+            foreach (var clusterCount in newClusterCounts)
             {
-                var clusterCount = CountClusterItems(newClustering, k);
-
                 if (clusterCount == 0)
                     return false;
             }
 
             // Записываем новые значения кластеров для каждой точки картинки.
-            for (var i = 0; i < data.Length; i++)
-                data[i].Cluster = newClustering[i];
+            for (var i = 0; i < imgPoints.Length; i++)
+                imgPoints[i].Cluster = imgPointClusters[i];
 
             return true; // no zero-counts and at least one change
         }
 
-        private static double Distance(DataPoint<byte> point, DataPoint<double> mean)
+        private static int GetNearestClusterIndex
+        (
+            DataPoint<byte> point,
+            ReadOnlySpan<DataPoint<double>> means
+        )
         {
-            var sumSquaredDiffs = 0.0;
-            sumSquaredDiffs += Math.Pow(point.R - mean.R, 2);
-            sumSquaredDiffs += Math.Pow(point.G - mean.G, 2);
-            sumSquaredDiffs += Math.Pow(point.B - mean.B, 2);
-            sumSquaredDiffs += Math.Pow(point.A - mean.A, 2);
-            return Math.Sqrt(sumSquaredDiffs);
-        }
+            var minClusterIndex = 0;
+            var minDistanceSquared = double.MaxValue;
 
-        private static int MinIndex(Span<double> distances)
-        {
-            var indexOfMin = 0;
-            var smallDist = distances[0];
-
-            for (var k = 0; k < distances.Length; k++)
+            for (var i = 0; i < means.Length; i++)
             {
-                if (distances[k] < smallDist)
+                var dR = point.R - means[i].R;
+                var dG = point.G - means[i].G;
+                var dB = point.B - means[i].B;
+                var dA = point.A - means[i].A;
+                var distanceSquared = dR * dR + dG * dG + dB * dB + dA * dA;
+
+                if (distanceSquared < minDistanceSquared)
                 {
-                    smallDist = distances[k];
-                    indexOfMin = k;
+                    minClusterIndex = i;
+                    minDistanceSquared = distanceSquared;
                 }
             }
 
-            return indexOfMin;
+            return minClusterIndex;
         }
 
-        private static void InitClustering(Span<ImgPoint> imgPoints, int numClusters, int? seed = null)
+        private static void InitClustering
+        (
+            Span<ImgPoint> imgPoints,
+            int numClusters,
+            int? seed = null
+        )
         {
-            var random = seed == null ? new Random() : new Random(seed.Value);
+            var random = seed == null ? Random.Shared : new Random(seed.Value);
 
-            // для правильной работы, обязательно должны присутствовать индексы всех кластеров.
-            for (var i = 0; i < numClusters; i++)
-                imgPoints[i].Cluster = i;
+            // 1. Равномерно распределяем индексы кластеров по кругу: 0, 1, ..., K-1, 0, 1...
+            for (var i = 0; i < imgPoints.Length; i++)
+                imgPoints[i].Cluster = i % numClusters;
 
-            // Далее заполняем случайными значениями.
-            for (var i = numClusters; i < imgPoints.Length; i++)
-                imgPoints[i].Cluster = random.Next(0, numClusters);
+            // 2. Перемешиваем только значения Cluster алгоритмом Фишера — Йетса
+            for (var i = imgPoints.Length - 1; i > 0; i--)
+            {
+                var j = random.Next(0, i + 1);
+                var clusterI = imgPoints[i].Cluster;
+                var clusterJ = imgPoints[j].Cluster;
+                imgPoints[i].Cluster = clusterJ;
+                imgPoints[j].Cluster = clusterI;
+            }
         }
 
-        private void InitializeImgPoints(Span<ImgPoint> data)
+        private void InitializeImgPoints
+        (
+            Span<ImgPoint> imgPoints
+        )
         {
             var i = 0;
 
-            foreach (var pair in _histogram)
+            foreach (var (color, weight) in _histogram)
             {
-                var color = pair.Key;
-                data[i].Color.R = color.R;
-                data[i].Color.G =  color.G;
-                data[i].Color.B = color.B;
-                data[i].Color.A = color.A;
-                data[i].Weight = pair.Value;
+                imgPoints[i].Color.R = color.R;
+                imgPoints[i].Color.G = color.G;
+                imgPoints[i].Color.B = color.B;
+                imgPoints[i].Color.A = color.A;
+                imgPoints[i].Weight = weight;
                 i++;
             }
         }
 
-        private static int CountClusterItems(Span<ImgPoint> data, int cluster)
+        private static void UpdateClusterShare
+        (
+            Span<double> clusterShare,
+            ReadOnlySpan<ImgPoint> imgPoints
+        )
         {
-            var count = 0;
+            clusterShare.Clear();
+            ulong totalWeight = 0;
 
-            for (var i = 0; i < data.Length; i++)
+            foreach (var item in imgPoints)
             {
-                if (data[i].Cluster == cluster)
-                    count++;
+                clusterShare[item.Cluster] += item.Weight;
+                totalWeight += item.Weight;
             }
 
-            return count;
-        }
+            if (totalWeight == 0)
+                return;
 
-        private static int CountClusterItems(Span<int> clusters, int cluster)
-        {
-            var count = 0;
-
-            for (var i = 0; i < clusters.Length; i++)
-            {
-                if (clusters[i] == cluster)
-                    count++;
-            }
-
-            return count;
+            var invTotalWeight = 1.0 / totalWeight;
+            for (var i = 0; i < clusterShare.Length; i++)
+                clusterShare[i] *= invTotalWeight;
         }
     }
 }
