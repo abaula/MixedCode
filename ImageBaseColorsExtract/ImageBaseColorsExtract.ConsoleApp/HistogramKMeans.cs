@@ -124,13 +124,7 @@ namespace ImageBaseColorsExtract.ConsoleApp
             }
 
             // Zero means.
-            for (var k = 0; k < means.Length; k++)
-            {
-                means[k].R = 0.0;
-                means[k].G = 0.0;
-                means[k].B = 0.0;
-                means[k].A = 0.0;
-            }
+            means.Clear();
 
             // accumulate sum
             for (var i = 0; i < imgPoints.Length; i++)
