@@ -229,7 +229,13 @@ namespace ImageBaseColorsExtract.ConsoleApp
             var random = seed == null ? Random.Shared : new Random(seed.Value);
             var count = imgPoints.Length;
             var rentedClusters = ArrayPool<int>.Shared.Rent(count);
+            // ArrayPool<T>.Shared.Rent(...) возвращает не точное кол-во, а больше
+            // (обычно степень двойки: 16, 32, 64, 1024 и т.д.).
+            // Урезаем до нужного кол-ва.
             var clusters = rentedClusters.AsSpan(0, count);
+            // Либо гарантируем, что полученный массив будет полностью инициализирован
+            // правильными значениями, либо очищаем перед использованием.
+            // clusters.Clear();
 
             try
             {
