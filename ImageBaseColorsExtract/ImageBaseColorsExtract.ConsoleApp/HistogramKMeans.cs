@@ -33,7 +33,8 @@ namespace ImageBaseColorsExtract.ConsoleApp
         public (MagickColor, double)[] Cluster
         (
             int numberOfClusters,
-            int maxTryCount
+            int maxTryCount,
+            int? seed = null
         )
         {
             if (numberOfClusters <= 0)
@@ -61,7 +62,7 @@ namespace ImageBaseColorsExtract.ConsoleApp
                 // Инициализируем данные всех точек картинки.
                 InitializeImgPoints(imgPoints);
                 // Инициализируем данные кластеров для каждой точки картинки.
-                InitClustering(imgPoints, numberOfClusters);
+                InitClustering(imgPoints, numberOfClusters, seed);
 
                 // Создаём данные means для каждого кластера.
                 Span<DataPoint<double>> means = stackalloc DataPoint<double>[numberOfClusters];
@@ -220,27 +221,32 @@ namespace ImageBaseColorsExtract.ConsoleApp
             return minClusterIndex;
         }
 
-        private static void InitClustering
-        (
+        private static void InitClustering(
             Span<ImgPoint> imgPoints,
             int numClusters,
-            int? seed = null
-        )
+            int? seed = null)
         {
             var random = seed == null ? Random.Shared : new Random(seed.Value);
+            var count = imgPoints.Length;
+            var rentedClusters = ArrayPool<int>.Shared.Rent(count);
+            var clusters = rentedClusters.AsSpan(0, count);
 
-            // 1. Равномерно распределяем индексы кластеров по кругу: 0, 1, ..., K-1, 0, 1...
-            for (var i = 0; i < imgPoints.Length; i++)
-                imgPoints[i].Cluster = i % numClusters;
-
-            // 2. Перемешиваем только значения Cluster алгоритмом Фишера — Йетса
-            for (var i = imgPoints.Length - 1; i > 0; i--)
+            try
             {
-                var j = random.Next(0, i + 1);
-                var clusterI = imgPoints[i].Cluster;
-                var clusterJ = imgPoints[j].Cluster;
-                imgPoints[i].Cluster = clusterJ;
-                imgPoints[j].Cluster = clusterI;
+                // 1. Равномерно распределяем индексы кластеров по кругу: 0, 1, ..., K-1, 0, 1...
+                for (var i = 0; i < count; i++)
+                    clusters[i] = i % numClusters;
+
+                // 2. Перемешиваем кластеры
+                random.Shuffle(clusters);
+
+                // 3. Инициализируем значения Cluster
+                for (var i = 0; i < count; i++)
+                    imgPoints[i].Cluster = clusters[i];
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(rentedClusters);
             }
         }
 
