@@ -5,26 +5,25 @@ using System.Collections.Generic;
 
 namespace ImageBaseColorsExtract.ConsoleApp
 {
-    struct DataPoint<T>
-        where T : struct
-    {
-        public T R;
-        public T G;
-        public T B;
-        public T A;
-    }
-
-    struct ImgPoint
-    {
-        public DataPoint<byte> Color;
-        public ulong Weight;
-        public int Cluster;
-    }
-
     record HistogramMean(MagickColor Color, double Share);
 
     class HistogramKMeans
     {
+        private struct DataPoint<T> where T : struct
+        {
+            public T R;
+            public T G;
+            public T B;
+            public T A;
+        }
+
+        private struct ImgPoint
+        {
+            public DataPoint<byte> Color;
+            public ulong Weight;
+            public int Cluster;
+        }
+
         private readonly IReadOnlyDictionary<IMagickColor<byte>, uint> _histogram;
 
         public HistogramKMeans(IReadOnlyDictionary<IMagickColor<byte>, uint> histogram)
