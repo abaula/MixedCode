@@ -5,24 +5,25 @@ using System.Collections.Generic;
 
 namespace ImageBaseColorsExtract.ConsoleApp
 {
-    struct DataPoint<T>
-        where T : struct
-    {
-        public T R;
-        public T G;
-        public T B;
-        public T A;
-    }
-
-    struct ImgPoint
-    {
-        public DataPoint<byte> Color;
-        public uint Weight;
-        public int Cluster;
-    }
+    record HistogramMean(MagickColor Color, double Share);
 
     class HistogramKMeans
     {
+        private struct DataPoint<T> where T : struct
+        {
+            public T R;
+            public T G;
+            public T B;
+            public T A;
+        }
+
+        private struct ImgPoint
+        {
+            public DataPoint<byte> Color;
+            public ulong Weight;
+            public int Cluster;
+        }
+
         private readonly IReadOnlyDictionary<IMagickColor<byte>, uint> _histogram;
 
         public HistogramKMeans(IReadOnlyDictionary<IMagickColor<byte>, uint> histogram)
@@ -30,18 +31,20 @@ namespace ImageBaseColorsExtract.ConsoleApp
             _histogram = histogram;
         }
 
-        public (MagickColor, double)[] Cluster
+        public HistogramMean[] Cluster
         (
             int numberOfClusters,
             int maxTryCount,
             int? seed = null
         )
         {
-            if (numberOfClusters <= 0)
-                throw new ArgumentOutOfRangeException(nameof(numberOfClusters));
-
-            if (_histogram.Count == 0)
-                return Array.Empty<(MagickColor, double)>();
+            // Делаем проверки.
+            CheckInputOrThrow
+            (
+                _histogram,
+                numberOfClusters,
+                maxTryCount
+            );
 
             // Картинки могут быть большими поэтому выделяем память в куче.
             var count = _histogram.Count;
@@ -62,7 +65,7 @@ namespace ImageBaseColorsExtract.ConsoleApp
                 // Инициализируем данные всех точек картинки.
                 InitializeImgPoints(imgPoints);
                 // Инициализируем данные кластеров для каждой точки картинки.
-                InitClustering(imgPoints, numberOfClusters, seed);
+                InitClustering(imgPoints, imgPointClusters, numberOfClusters, seed);
 
                 // Создаём данные means для каждого кластера.
                 Span<DataPoint<double>> means = stackalloc DataPoint<double>[numberOfClusters];
@@ -81,15 +84,18 @@ namespace ImageBaseColorsExtract.ConsoleApp
                 Span<double> clusterShare = stackalloc double[numberOfClusters];
                 UpdateClusterShare(clusterShare, imgPoints);
 
-                var centers = new (MagickColor, double)[numberOfClusters];
+                var centers = new HistogramMean[numberOfClusters];
                 for (var i = 0; i < numberOfClusters; i++)
                 {
-                    var r = Convert.ToByte(means[i].R);
-                    var g = Convert.ToByte(means[i].G);
-                    var b = Convert.ToByte(means[i].B);
-                    var a = Convert.ToByte(means[i].A);
-                    centers[i] =(
-                        new MagickColor(r, g, b, a),
+                    centers[i] = new HistogramMean
+                    (
+                        new MagickColor
+                        (
+                            ToByte(means[i].R),
+                            ToByte(means[i].G),
+                            ToByte(means[i].B),
+                            ToByte(means[i].A)
+                        ),
                         clusterShare[i]
                     );
                 }
@@ -109,7 +115,7 @@ namespace ImageBaseColorsExtract.ConsoleApp
         )
         {
             var numClusters = means.Length;
-            Span<uint> clusterWeights = stackalloc uint[numClusters];
+            Span<ulong> clusterWeights = stackalloc ulong[numClusters];
 
             for (var i = 0; i < imgPoints.Length; i++)
             {
@@ -223,37 +229,23 @@ namespace ImageBaseColorsExtract.ConsoleApp
 
         private static void InitClustering(
             Span<ImgPoint> imgPoints,
+            Span<int> imgPointClusters,
             int numClusters,
             int? seed = null)
         {
             var random = seed == null ? Random.Shared : new Random(seed.Value);
-            var count = imgPoints.Length;
-            var rentedClusters = ArrayPool<int>.Shared.Rent(count);
-            // ArrayPool<T>.Shared.Rent(...) возвращает не точное кол-во, а больше
-            // (обычно степень двойки: 16, 32, 64, 1024 и т.д.).
-            // Урезаем до нужного кол-ва.
-            var clusters = rentedClusters.AsSpan(0, count);
-            // Либо гарантируем, что полученный массив будет полностью инициализирован
-            // правильными значениями, либо очищаем перед использованием.
-            // clusters.Clear();
+            var count = imgPointClusters.Length;
 
-            try
-            {
-                // 1. Равномерно распределяем индексы кластеров по кругу: 0, 1, ..., K-1, 0, 1...
-                for (var i = 0; i < count; i++)
-                    clusters[i] = i % numClusters;
+            // 1. Равномерно распределяем индексы кластеров по кругу: 0, 1, ..., K-1, 0, 1...
+            for (var i = 0; i < count; i++)
+                imgPointClusters[i] = i % numClusters;
 
-                // 2. Перемешиваем кластеры
-                random.Shuffle(clusters);
+            // 2. Перемешиваем кластеры
+            random.Shuffle(imgPointClusters);
 
-                // 3. Инициализируем значения Cluster
-                for (var i = 0; i < count; i++)
-                    imgPoints[i].Cluster = clusters[i];
-            }
-            finally
-            {
-                ArrayPool<int>.Shared.Return(rentedClusters);
-            }
+            // 3. Инициализируем значения Cluster
+            for (var i = 0; i < count; i++)
+                imgPoints[i].Cluster = imgPointClusters[i];
         }
 
         private void InitializeImgPoints
@@ -296,5 +288,21 @@ namespace ImageBaseColorsExtract.ConsoleApp
             for (var i = 0; i < clusterShare.Length; i++)
                 clusterShare[i] *= invTotalWeight;
         }
+
+        private static void CheckInputOrThrow
+        (
+            IReadOnlyDictionary<IMagickColor<byte>, uint> histogram,
+            int numberOfClusters,
+            int maxTryCount
+        )
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(histogram.Count, 0);
+            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(numberOfClusters, histogram.Count);
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(numberOfClusters, 0);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(numberOfClusters, 255);
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maxTryCount, 0);
+        }
+
+        private static byte ToByte(double v) => (byte)Math.Clamp(Math.Round(v), 0, 255);
     }
 }
