@@ -12,7 +12,7 @@ namespace ImageBaseColorsExtract.ConsoleApp
             MakeNewImage(inputFile, outputFile, dominantColors);
         }
 
-        private void MakeNewImage(string inputFile, string outputFile, (MagickColor, double)[] dominantColors)
+        private void MakeNewImage(string inputFile, string outputFile, HistogramMean[] dominantColors)
         {
             using (var originalImage = new MagickImage(inputFile))
             {
@@ -28,9 +28,9 @@ namespace ImageBaseColorsExtract.ConsoleApp
                     var xOffset = originalImage.Width;
                     var yOffset = 0.0;
 
-                    foreach (var (color, rate) in dominantColors.OrderByDescending(_ => _.Item2))
+                    foreach (var (color, share) in dominantColors.OrderByDescending(_ => _.Share))
                     {
-                        var lowerRightY = yOffset + (height * rate);
+                        var lowerRightY = yOffset + (height * share);
 
                         new Drawables()
                             .FillColor(color)
@@ -45,7 +45,7 @@ namespace ImageBaseColorsExtract.ConsoleApp
             }
         }
 
-        private (MagickColor, double)[] GetDominantColorsFromImage(string file, int numberOfColors)
+        private HistogramMean[] GetDominantColorsFromImage(string file, int numberOfColors)
         {
             using (var image = new MagickImage(file))
             {
